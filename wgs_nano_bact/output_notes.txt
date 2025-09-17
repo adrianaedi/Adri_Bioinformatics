@@ -1,0 +1,394 @@
+# ----- Notes
+1 Base quality based on Phred scores:
+	10	= 1 error in 10 bases	= 90% accuracy		(10^1)
+	15	= 1 error in 50 bases	= 98% accuracy		(10 - 50 - 100)
+	20	= 1 error in 100 bases	= 99% accuracy		(10^2)
+	30	= 1 error in 1000 bases	= 99.9% accuracy	(10^3)
+
+	Illumina	: Q30 or higher
+	ONT		: Q20 - Q25 (Best is Q30 (read length: 1.5k - 3.5k))
+	PacBio CCS	: Q30 - Q40
+	PacBio CLR	: Q10 - Q15
+
+
+
+# ----- Steps
+1 nanoplot
+objective:	to plot read length or quality distributions
+
+input:		raw FASTQ file
+
+output 1 [NanoStats.txt]:	- - - General summary - - -
+				Mean/median read lengths
+				Mean/median read quality (phred score)
+				No of reads
+				N50 read length (min read length to reach half genome length)
+				STDEV read length/deviation from mean: sqrt(squared dist from mean/(total reads - 1))
+				Total bases
+				Phred scores: Above Q10 - Above Q30 (no of reads, percentage and total bases in Mb) 
+				Top 5 highest mean basecall Q scores (Phred score, read length)
+				Top 5 longest reads (Read length, mean Q score)
+
+output 2 [LengthvsQualityScatterPlot_dot.html]:	- - - Dot plot of Read lengths vs Ave read quality - - -
+						Shows Phred scores of each read by their lengths
+						- Plot every quality at each read length
+
+output 3 [LengthvsQualityScatterPlot_kde.html]: - - - KDE plot of Read lengths vs Ave read quality - - -
+						Shows Phred scores of read by their lengths
+						- KDE: Smoothed density estimate (each data point is replaced with a small Gaussian and summed up to get a smooth curve. Determined by the span of data points)
+
+output 4 [Non_weightedHistogramReadlength.html]: - - - Histogram of no of reads at each read length - - -
+						 Shows total reads at each read length (Read abundance)
+
+output 5 [Non_weightedLogTransformed_HistogramReadlength.html]: - - - Histogram of log-transformed total reads at each read length - - -
+								Shows log-transformed total reads at each read length
+								- x-axis: log10 read lengths
+								- read lengths are binned
+								- y-axis: total reads in each bin
+
+output 6 [WeightedHistogramReadlength.html]: - - - Histogram of total bases at each read length - - -
+					     Shows total bases at each read length (Base abundance)
+
+output 7 [WeightedLogTransformed_HistogramReadlength.html]: - - - Histogram of log-transformed total bases at each read length - - -
+							    Shows log-transformed total bases at each read length (Base abundance)
+							    - x-axis: log10 of read lengths
+							    - Reads are binned based on lengths (100-316bp, 316-1000bp etc)
+							    - y-axis: total bases of reads in each bin
+
+output 8 [Yield_By_Length.html]: - - - Dot plot of cumulative yield by read length - - -
+				 Shows no of reads at each read length
+
+output 9 [NanoPlot-report.html]: - - - All output plots - - -
+
+
+# - - -
+2 nanofilt
+objective:	to filter out bad reads
+
+input:
+		-q 10:		Keeps reads with mean Quality >=10
+		-l 1000:	Keeps reads >=1kb 
+
+output [revisedfile.fastq]
+
+
+# - - -
+3 nanoplot
+objective:	to plot read lengths / Quality distributions after filtering
+
+input:		filtered FASTQ file
+
+output:		see no 1
+
+
+# - - -
+4 flye
+objective:	To assemble bacterial genome using filtered FASTQ file
+
+input:		filtered FASTQ file
+
+output 1 [assembly.fasta]:	- - - FASTA file containing contigs - - -
+
+output 2 [assembly_info.txt]:	- - - Contig details - - -
+				list of contigs
+				contig lengths
+				contig coverage
+				circular or not
+				repeats			(Y ~ plasmid/duplicated regions)
+				multiple		(>1 ~ plasmid. #times contig occur in the assembly graph)
+				alt_group		(Path of edges in the assembly graph; *=no alternative group)
+				graph_path		(Repeat regions may yield contigs with similar graph path)
+
+				e.g. likely main chromosome: ~3.76Mb, ave coverage 131x, circular, not a repeat, appears once, no alternative group, graph path ID 1
+				e.g. likely multicopy plasmid: ~48kb, very high coverage 1004x, circular, flagged as repeat, occurs 6x, no alternative group, graph path ID 2
+
+output 3 [params.json]:		- - - List of parameters used - - -
+				stage_name: finalize
+				min_overlap: 3000	(only overlap reads >=3kb)
+				min_read_length: 0
+				kmer_size: 15
+				pipeline_version: 3
+
+output 4 [flye.log]:		- - - Run details - - -
+
+output 5 [00-assembly]		- - - Raw initial assembly - disjointigs (possibly 3 (initial) --> 2 (after assembly)) - - -
+
+output 6 [10-consensus]		- - - Consensus sequence generation (mapped reads to assembly) - - -
+
+output 7 [20-repeat]		- - - Resolving repeats - - -
+
+output 8 [22-plasmids]		- - - Detecting plasmid sequences - - -
+
+output 9 [30-contigger]		- - - Final contig construction - - -
+
+output 10 [40-polishing]	- - - Polish contigs - - -
+
+output 11 [assembly_graph.gv]:	- - - Settings for assembly graph - - -
+
+output 12 [assembly_graph.gfa]: - - - Edge links in assembly - - -
+				S = sequence chunk (Continued read)
+				L = Connection between chunks (Lines)
+				e.g. L edge_1 + edge_1 + 0M = edge_1 connects to itself in forward orientation
+				e.g. L edge_1 - edge_1 - 0M = connects to itself in reverse
+				e.g. L edge_2 + edge_2 + 0M = forward self-link for edge_2
+
+
+# - - -
+5 Bandage
+objective:	To see overview of contigs (See if contigs are complete)
+
+input:		FASTA file
+
+output:		- - - Image of linked/unlined contigs/reads - - -
+
+
+# - - -
+6 Minimap2
+objective:		Step 1 to reduce error from assembly by aligning fastq raw reads to fasta contigs
+
+input:			FASTA and FASTQ files
+
+output 1 [file.sam]:	- - - Alignment of FASTQ reads to FASTA contigs - - -
+			--- fields
+			query read name
+			query length, bp
+			query start base
+			strand (+: forward; -: reverse)
+			contig (target) name
+			contig length
+			contig start
+			contig end
+			no of matching bases
+			alignment block length
+			mapping quality
+			--- tags
+			tp:A:P		(alignment type=primary)
+			cm:i:233	(no of minimizer hits)
+			s1:i:1421	(best chaining score)
+			s2:i:0		(2nd-best chaining score)
+			dv:f:0.0006	(error rate)
+			rl:i:0		(query is not a long read split)
+
+
+output 2 [file.stats]:	- - - Read details and quality - - -
+			MAPQ value (quality):
+				0		(no confidence: read is mapped to multiple locations)
+				1-29		(low confidence: alignment is not unique/maybe incorrect)
+				30-59		(high confidence: alignment likely correct and mostly unique)
+				max 60	(very high confidence: no ambiguity)
+
+
+# - - -
+7 racon
+objective:	Step 1 to polish reads. It uses the alignments (SAM) to find which reads cover each part of the assembly. For each window, it gathers the overlapping reads and builds a multiple consensus, guided by the base quality scores in the FASTQ > replaces the assembly in that window with the new consensus
+
+input:		FASTQ, SAM files
+
+
+output 1 [file.fasta]:		- - - Polished FASTA sequence 
+
+
+output 2 [file.fasta.fai]:	- - - Contig details
+				contig length, offset (position (in bytes) in FASTA file where the sequence starts), line bases (#bases/line in FASTA file), line width (#bytes or bases/line ~ length since all bases are in a line + newline)
+
+
+# - - -
+8 Minimap2
+objective:	Step 2 to reduce error by re-aligning fastq raw reads to fasta contigs
+
+
+# - - -
+9 samtools stats
+objective:		Build stats for SAM file
+
+input:			SAM file
+
+output	[file.stats]:	- - - Read QC - - -
+			--- fields
+			SN raw total sequences		(#total reads)
+			SN filtered sequences		(#reads discarded)
+			SN sequences			(#total reads)
+			SN 1st fragments		(#1st strand / all reads if SE)
+			SN last fragments		(#2nd strand if PE / 0 if SE)
+			SN reads mapped			(#reads with >= 1 alignment)
+			SN reads unmapped		(#reads not aligned, small is best)
+			SN reads mapped and paired	(PE only)
+			SN reads properly paired	(PE only)
+			SN reads paired			(PE only)
+			SN reads duplicated		(PCR/optical duplicates, ONT normally 0). Optical dupl - machine misdetects the same fragments 2X
+			SN reads MQ0			(Reads mapped with Q=0, 0 = good)
+			SN reads QC failed		(0 = good)
+			SN reads non-primary alignments	(1 read is aligned to >1 sites, and minimap2 keeps these mappings - transposons, tandem repeats, long noisy reads)
+			SN supplementary alignments	(split/chimeric alignments - 1 read break into segments, each mapped separately). 12% is common in ONT since reads can be very long and contain chimeric pieces/span complex regions
+			SN total length			(read lengths)
+			SN bases mapped			(#bases mapped)
+			SN bases mapped (cigar)		(#bases mapped that pass CIGAR ops, compare to SN bases mapped if 10% drop suggests soft clipping, poor alignments, adapter, low-quality seq that dont map cleanly. Soft clipping: bases at read ends that dont align, hard clipping: bases at the ends that dont align and removed from BAM)
+			SN mismatches			(#mismatched bases)
+			SN error rate			(mismatches/mapped bases, ONT ~ 3-8%)
+			SN ave length			(Mean read length)
+			SN max length			(Longest read)
+			SN ave quality			(Mean Phred score)
+			SN insert size stats		(PE only, 0 = irrelevant for ONT SE)
+			SN orientation/pairs		(PE only, 0 = irrelevant for ONT SE)
+			FFQ				(1st fragment Qualities: Per sequencing cycle base quality distribution, OK if counts are stable and no big drop)
+
+
+# - - -
+10 racon
+objective:		Step 2 to polish reads
+
+
+# - - -
+11 Minimap2
+objective:		Step 3 to reduce error by re-aligning fastq raw reads to fasta contigs
+
+
+# - - -
+12 samtools index
+objective:		Remove the need to scan the whole BAM instead, quickly to alignments for a specific region
+			Needed to view alignments in IGV or samtools tview
+			Required to fetch alignments by genomic coordinates
+
+input:			BAM file
+
+output	[file.bai]:	- - - Genomic coordinates of reads in FASTA sequences - - -
+
+
+# - - -
+13 samtools stats
+objective:		Build stats for BAM file
+
+
+# - - -
+14 medaka
+objective:		To polish sequence using ML CNN built on tensorflow
+
+
+input:			FASTQ file, FASTA file, ONT model
+
+
+output 1 [consensus.fasta]:				- - - polished FASTA file to be used for downstream - - -
+
+
+output 2 [consensus.fasta.gaps_in_draft_coords.bed]:	- - - (binary) BED file that marks gap regions from polished FASTA, projected onto the draft assembly's coordinate system - - -
+							chrom			(Name of draft assembly)
+							start			(Gap start on the draft; 0-based, inclusive)
+							end			(Gap end)
+							name (opt)		(Gap ID/label, if present)
+							score/strand (opt)	(Not biologically meaningful here)
+							extra (opt)		(Annotations, if present)
+
+output 3 [consensus_probs.hdf]:				- - - (binary) HDF5 file showing intermediate consensys data and probabilities - - -
+
+
+output 4 [calls_to_draft.bam]:				- - - (binary) Alignment of polished FASTA back to the draft assembly - - -
+
+
+output 5 [calls_to_draft.bam.bai]			- - - (binary) Index file for output 4 - - -
+
+
+
+# - - -
+15 quast
+objective:		
+
+
+input:			FASTA from medaka output
+
+
+output:			
+
+
+
+# - - -
+16 busco
+objective:		QC Assembly completeness
+
+
+input:			FASTA from medaka output, bacterial db
+
+
+output:
+
+
+# - - -
+17 checkm2 predict
+objective:		to test for contamination
+
+
+input:			FASTA from medaka output, db
+
+
+output:
+
+
+# - - -
+18 seqkit stats
+objective:		QC stats of final FASTA file
+
+
+input:
+
+
+output:
+
+
+
+# - - -
+19 bakta
+objective:		Gene annotation
+
+
+input:			FASTA file, db
+
+
+output:
+
+
+
+# - - -
+20 amrfinder
+objective:
+
+
+input:
+
+
+output:
+
+
+
+# - - -
+21 abricate
+objective:		To search for AMR genes present in bacterial genome
+
+
+input:			FASTA from medaka output
+
+
+output:
+
+
+
+# - - -
+22 fastani
+objective:		
+
+
+input:			FASTA from medaka output, fna.gz path (to check %similarity to species)
+
+
+output [file.tsv]:	ANI%
+			--- fields			
+			query				(path to FASTA file)
+			reference			(path to FASTA file being compared to)
+			ANI%				(%Similarity)
+			matching_fragments		(total no of 3kb query fragments matched reciprocally (e.g. 3Mb/3kb = 3k))
+			total_query_fragments		(total no of 3kb fragments teh query was split into) - confident matches = matching_fragments/total_query_fragments
+
+
+
+
+
+
+
